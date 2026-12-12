@@ -36,6 +36,7 @@ class OptionSpec:
     boolean: bool = False
     cache_key: bool = True
     vision_field: str | None = None
+    help: str | None = None
 
 
 def coerce_bool(value: Any, default: bool) -> bool:
@@ -53,23 +54,36 @@ def coerce_bool(value: Any, default: bool) -> bool:
 
 
 OPTION_SPECS: tuple[OptionSpec, ...] = (
-    OptionSpec("whisper_model", "small", str),
-    OptionSpec("whisper_language", "en", str),
+    OptionSpec(
+        "whisper_model",
+        "small",
+        str,
+        help="Whisper model for speech recognition (default {default}).",
+    ),
+    OptionSpec("whisper_language", "en", str, help="Spoken language code (default {default})."),
     OptionSpec("ocr", True, bool, boolean=True),
-    OptionSpec("ocr_language", "eng", str),
+    OptionSpec("ocr_language", "eng", str, help="Tesseract language code (default {default})."),
     OptionSpec("ocr_preprocess", True, bool, boolean=True),
     OptionSpec("redact_secrets", True, bool, boolean=True),
     # D-017/D-003: whether keyframes are judged against the surrounding
     # speech. cache_key by default: on and off produce different renders,
     # so they are different bundles.
     OptionSpec("frame_salience", True, bool, boolean=True),
-    OptionSpec("max_keyframes", 80, int),
+    OptionSpec(
+        "max_keyframes", 80, int, help="Maximum number of images to keep (default {default})."
+    ),
     OptionSpec("min_interval_sec", 4.0, float),
     OptionSpec("max_duration_sec", DEFAULT_MAX_DURATION_SEC, float),
     OptionSpec("vad_filter", True, bool, boolean=True),
     OptionSpec("max_static_window_sec", 90.0, float),
     OptionSpec("cache_mode", "fingerprint", str, cache_key=False),
-    OptionSpec("output_dir", None, lambda value: value, cache_key=False),
+    OptionSpec(
+        "output_dir",
+        None,
+        lambda value: value,
+        cache_key=False,
+        help="Directory for disposable cache bundles and job records.",
+    ),
     # yt-dlp authentication for remote sources (X video needs it in practice;
     # see ADR-0008). cache_key=False because a credential is a **machine-local
     # claim**: which jar a run authenticated from does not describe what the
@@ -79,8 +93,21 @@ OPTION_SPECS: tuple[OptionSpec, ...] = (
     # Where the deliverable goes, as distinct from where derived state lives.
     # cache_key=False for the same reason output_dir is: moving the artifact
     # does not change what the run produced.
-    OptionSpec("artifact_dir", None, lambda value: value, cache_key=False),
-    OptionSpec("force_reprocess", False, bool, boolean=True, cache_key=False),
+    OptionSpec(
+        "artifact_dir",
+        None,
+        lambda value: value,
+        cache_key=False,
+        help="Directory for the Markdown files you keep.",
+    ),
+    OptionSpec(
+        "force_reprocess",
+        False,
+        bool,
+        boolean=True,
+        cache_key=False,
+        help="Bypass cached results and retry unavailable readers. Repeats media work.",
+    ),
     OptionSpec("job_id", "", str, cache_key=False),
     OptionSpec("resume_partial", True, bool, boolean=True, cache_key=False),
     OptionSpec(
@@ -97,7 +124,13 @@ OPTION_SPECS: tuple[OptionSpec, ...] = (
         cache_key=False,
         vision_field="base_url",
     ),
-    OptionSpec("local_vision_timeout_sec", DEFAULT_TIMEOUT_SEC, float, vision_field="timeout_sec"),
+    OptionSpec(
+        "local_vision_timeout_sec",
+        DEFAULT_TIMEOUT_SEC,
+        float,
+        vision_field="timeout_sec",
+        help="Timeout in seconds for each vision request, including probes (default {default}).",
+    ),
     OptionSpec(
         "local_vision_allow_remote_endpoint",
         False,
@@ -320,7 +353,7 @@ def validated_option_type(spec: OptionSpec, value: Any) -> Any:
         ):
             return value
         expected = "a boolean or recognized on/off spelling"
-    elif spec.name == "output_dir":
+    elif spec.name in {"output_dir", "artifact_dir"}:
         if value is None or isinstance(value, str):
             return value
         expected = "text or null"
@@ -522,6 +555,10 @@ class DistillOptions:
             resume_partial=self.resume_partial,
         )
 
+    @property
+    def effective_vision_mode(self) -> str:
+        return self.vision_mode if self.caption_frames else VISION_MODE_DISABLED
+
     def cache_payload(self, source_type: str) -> dict[str, Any]:
         payload = {name: getattr(self, name) for name in CACHE_OPTION_NAMES}
         payload.update({name: getattr(self, name) for name in LOCAL_VISION_IDENTITY_OPTION_NAMES})
@@ -530,7 +567,7 @@ class DistillOptions:
         # be, and only it can distinguish a walked-out chain from a deliberate
         # opt-out - two bundles with no interpretations that must never share a
         # key (P3-D-012).
-        mode = VISION_MODE_DISABLED if not self.caption_frames else self.vision_mode
+        mode = self.effective_vision_mode
         payload["vision_mode"] = mode
         # Nullable, and null exactly when no reader produced this bundle.
         # Naming a model on a disabled or exhausted run would put a reader in

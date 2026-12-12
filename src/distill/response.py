@@ -26,7 +26,7 @@ from .artifacts import FrameArtifact, document_carries_a_reading, serialize
 from .bundle_store import BundleSnapshot
 from .errors import WarningRecord, total_occurrences
 from .links import RelatedLink
-from .options import DistillOptions
+from .options import VISION_MODE_CHAIN_EXHAUSTED, DistillOptions
 from .release import DISTILL_VERSION
 from .source import SourceInfo
 from .version import PIPELINE_VERSION
@@ -170,6 +170,8 @@ def response_frames(frames: list[FrameArtifact]) -> list[dict[str, Any]]:
         }
         if document["interpretation"] is not None:
             item["visual_interpretation"] = document["interpretation"]
+        if document.get("grounding") is not None:
+            item["grounding"] = document["grounding"]
         if document.get("salience") is not None:
             # The judgment must survive publish: a filtered view produced from
             # a manifest has nothing machine-readable without it (D-006).
@@ -197,14 +199,8 @@ def frame_carrier_document(document: Mapping[str, Any]) -> dict[str, Any]:
     reader's own **generation** directory - which this module does not have and
     would be producing a path to have. The caller supplies it.
 
-    **Grounding** is absent for a different reason, and it is a loss rather than
-    a decision restated: `response_frames` never projected it, so there is
-    nothing here to map it from and a frame rebuilt from a manifest carries
-    none. A **render** built from these frames therefore prints a reading
-    without the corroboration note that sits above it in the generation's own
-    render. Recovering it means adding `grounding` to the projection above,
-    which is **manifest** content and owes a **pipeline version** bump;
-    `filtered_view` documents the gap for its readers until that is taken.
+    Older manifests omit grounding. Keep that absence distinct from a
+    recorded assessment that the two readers disagreed.
     """
     return {
         "index": document.get("index"),
@@ -213,10 +209,13 @@ def frame_carrier_document(document: Mapping[str, Any]) -> dict[str, Any]:
         "extracted_text": document.get("ocr_text", ""),
         "interpretation": document.get("visual_interpretation"),
         "salience": document.get("salience"),
+        "grounding": document.get("grounding"),
     }
 
 
-def visual_extraction(frames: list[dict[str, Any]]) -> dict[str, Any]:
+def visual_extraction(
+    frames: list[dict[str, Any]], *, vision_mode: str | None = None
+) -> dict[str, Any]:
     """What the visual stage extracted for this generation, with advice when thin.
 
     One object answering the question callers otherwise miss: did the frames
@@ -237,18 +236,18 @@ def visual_extraction(frames: list[dict[str, Any]]) -> dict[str, Any]:
         advice = None
     elif ocr_count:
         mode = "ocr_only"
-        advice = (
-            "frames carry OCR text only. A run with caption frames enabled and a "
-            "reachable vision endpoint publishes a different bundle whose frames "
-            "carry per-frame interpretations (the vision model is identity-affecting, "
-            "so the re-run is a new bundle key, not an overwrite)."
-        )
+        advice = "Frames carry OCR text only. Enable frame captions and check for a reachable vision endpoint."
     else:
         mode = "none"
         advice = (
             "frames carry no extracted text and no readings. Re-run with OCR enabled, "
             "and with caption frames plus a reachable vision endpoint, to add frame "
             "text and per-frame interpretations."
+        )
+    if advice and vision_mode == VISION_MODE_CHAIN_EXHAUSTED:
+        advice += (
+            " A normal retry can reuse this bundle without probing. Once the reader is available,"
+            " use --force-reprocess to probe again and repeat media processing."
         )
     return {
         "mode": mode,
@@ -304,6 +303,8 @@ def run_response(
     summary = f"Processed {source.duration_sec:.1f}s video with {len(frames)} keyframes"
     if visual_count:
         summary += f" and visual interpretation for {visual_count} frames"
+    options = snapshot.manifest.get("options")
+    vision_mode = options.get("vision_mode") if isinstance(options, Mapping) else None
     response: dict[str, Any] = {
         "markdown_path": str(snapshot.markdown),
         "self_contained_markdown_path": str(snapshot.self_contained_markdown),
@@ -331,7 +332,7 @@ def run_response(
         "distill_version": DISTILL_VERSION,
         "job_id": job_id,
         "summary": summary,
-        "visual_extraction": visual_extraction(frames),
+        "visual_extraction": visual_extraction(frames, vision_mode=vision_mode),
         "warnings": warnings,
     }
     related_links = response_related_links(source.related_links)

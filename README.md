@@ -102,7 +102,9 @@ distill process-video-directory ./recordings --recursive --max-items 10
 distill process-youtube-playlist "https://www.youtube.com/playlist?list=PLAYLIST_ID" --max-items 10
 ```
 
-Choose a directory or a playlist. Batches continue past failed items by default
+By default, Distill selects up to 50 files from a directory or 25 videos
+from a playlist. Check `truncated` in the result before treating the batch
+as complete. Batches continue past failed items by default
 and report each failure. Add `--no-continue-on-error` to stop at the first one.
 
 ### Check cache contents before pruning
@@ -130,6 +132,8 @@ A run produces a self-contained markdown artifact and a disposable cache bundle.
 The artifact's path is `artifact_path` in the JSON result. Inside a Git work
 tree, artifacts normally go to `.distill/` at its root. Override delivery with
 `--artifact-dir` or `DISTILL_ARTIFACT_DIR`. Distill never edits your `.gitignore`.
+Before sharing an artifact, review the recovered text and any frame images
+you plan to include. Text redaction does not edit the images.
 
 The default bundle output root is `~/.cache/distill`, or
 `$XDG_CACHE_HOME/distill` when that variable is an absolute path.

@@ -705,26 +705,20 @@ def test_manifest_text_no_carrier_covers_is_redacted_too(tmp_path: Path) -> None
     assert "possible_confusable_secret" in view
 
 
-def test_the_view_drops_the_corroboration_note_the_stored_render_carries(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("level", "note"),
+    [("ungrounded", UNCORROBORATED_NOTE), ("corroborated", "matches the on-screen-text reader")],
+)
+def test_view_preserves_grounding_and_marks_legacy_readings(
+    tmp_path: Path, level: str, note: str
 ) -> None:
-    """The one thing this thaw cannot recover, pinned rather than left to be found.
-
-    `response_frames` never projected **grounding** into the **manifest**, so a
-    frame rebuilt from one has none, and the neutral note that sits above a
-    reading in the stored render is absent here. That is a documented loss
-    (Escape Hatch 3) rather than a silent one: the reading itself survives, and
-    closing the gap means putting grounding in the manifest, which is bundle
-    content and owes a **pipeline version** bump. This test is what makes the
-    loss break loudly if the manifest ever does carry it.
-    """
     root = tmp_path / "output"
     read = frame(
         root,
         1,
         salience={"adds_information": True},
         interpretation={"visual_summary": "a slide about caching", "verbatim_text": "CACHE"},
-        grounding={"level": "ungrounded", "is_corroborated": False},
+        grounding={"level": level},
     )
     store = publish(root, [read], render=render_markdown("video.mp4", 2.0, None, [read], []))
     snapshot = store.load_active(BUNDLE_KEY)
@@ -734,9 +728,18 @@ def test_the_view_drops_the_corroboration_note_the_stored_render_carries(
     view = filtered_view_markdown(root, BUNDLE_KEY)
 
     assert "a slide about caching" in stored
-    assert UNCORROBORATED_NOTE in stored
+    assert note in stored
     assert "a slide about caching" in view
-    assert UNCORROBORATED_NOTE not in view
+    assert note in view
+    frames = snapshot.manifest["frames"]
+    frames[0]["grounding"] = {"level": "corroborated", "text_overlap": "bad"}
+    rewrite_manifest(store, {"frames": frames})
+    assert "Corroboration unavailable" in filtered_view_markdown(root, BUNDLE_KEY)
+    frames[0].pop("grounding")
+    rewrite_manifest(store, {"frames": frames})
+    legacy = filtered_view_markdown(root, BUNDLE_KEY)
+    assert "Corroboration unavailable" in legacy
+    assert note not in legacy
 
 
 @pytest.mark.parametrize(

@@ -568,9 +568,7 @@ def _corroboration_lines(assessment: GroundingAssessment | None) -> list[str]:
     the fact rather than a grade, because since the vision model became the
     authoritative reader an uncorroborated frame is not a doubted one.
 
-    Absent for a frame nobody assessed: a note printed whenever the assessment
-    was missing would speak about corroboration for every frame produced
-    before the vision pass ran.
+    A reading from an older manifest can have no recorded assessment.
 
     Distill's own voice, so it is not delimited: the note is a literal here and
     the level names are literals in `grounding.py`. The reason carried by an
@@ -581,7 +579,7 @@ def _corroboration_lines(assessment: GroundingAssessment | None) -> list[str]:
     restating it.
     """
     if assessment is None:
-        return []
+        return ["> Corroboration unavailable for this reading.", ""]
     note = CORROBORATED_NOTE if assessment.is_corroborated else UNCORROBORATED_NOTE
     return [f"> {note}", ""]
 

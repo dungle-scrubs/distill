@@ -554,3 +554,14 @@ class TestTranscriptWindow:
         )
 
         assert select_transcript_window(segments, 10.0, radius_sec=30.0) == ("the one real segment")
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
+def test_whisper_startup_degrades_to_visual_processing(monkeypatch, tmp_path, error):
+    def unavailable(model):
+        raise error("model unavailable")
+
+    monkeypatch.setattr(transcript, "FasterWhisperAdapter", unavailable)
+    result, warnings = transcribe_audio(tmp_path / "test.wav", "small", "en", True)
+    assert result is None
+    assert warnings[0]["code"] == "whisper_load_failed"

@@ -27,18 +27,8 @@ from nothing the manifest claims about itself (A-001, D-019) - which is what
 makes the view safe to produce over a bundle whose policy this command has no
 way to verify, at the cost stated on `FrameArtifact.from_document`.
 
-One thing the thaw cannot recover, stated rather than left to be found. A
-**manifest** frame carries `ocr_text`, the vision model's reading and the
-salience judgment, and it does not carry **grounding**: `response.py` never
-projected it, so a rebuilt frame has none and the neutral corroboration note
-that sits above a reading in the stored render - "the on-screen-text reader did
-not confirm this reading", and the note for a frame the model returned nothing
-for - is absent from this view. It is a documented loss and not a silent one
-(Escape Hatch 3): the readings themselves are here, so the view is worth
-producing, and what is missing is the caveat above them rather than anything
-below it. Closing it means putting `grounding` in the manifest, which is bundle
-content and owes a **pipeline version** bump; until that is taken, a reader who
-needs the corroboration note reads the stored render.
+Retained frames keep their recorded grounding. Older manifests carry no
+assessment, so the view reports that evidence as unavailable.
 
 It is read-only, and that is a property of the path rather than a promise made
 here: `load_active` opens nothing for writing and takes no lock, so a view can
@@ -107,12 +97,7 @@ def filtered_view_markdown(output_root: Path, bundle_key: str) -> str:
     `cli.py` so the behavior is testable without argv, which is what keeps the
     command a boundary.
 
-    The render is asked for the same shape the generation's own **render**
-    has - frame links included, no **provenance** block, which is the pair
-    `pipeline` renders it under - so a reader comparing the two finds them
-    differing in three ways and no others: the frames the banner names, the
-    **redaction** policy this module runs, and the **grounding** note, which is
-    absent here because a manifest does not carry one (see the module comment).
+    As in the stored render, frame links refer to the active generation.
     """
     store = BundleStore.open(output_root)
     snapshot = store.load_active(bundle_key)

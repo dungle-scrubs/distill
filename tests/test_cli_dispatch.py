@@ -309,3 +309,17 @@ def test_main_propagates_distill_error_to_stderr(
     assert exc_info.value.code == 2
     err = capsys.readouterr().err
     assert json.loads(err)["code"] == "E_TEST"
+
+
+def test_processing_help_explains_languages_delivery_and_retry(capsys):
+    from distill.options import OPTION_DEFAULTS
+
+    with pytest.raises(SystemExit) as exit_info:
+        main(["process-local-video", "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert f"Spoken language code (default {OPTION_DEFAULTS['whisper_language']})" in help_text
+    assert f"Tesseract language code (default {OPTION_DEFAULTS['ocr_language']})" in help_text
+    assert "disposable cache bundles" in help_text
+    assert "Markdown files you keep" in help_text
+    assert "retry unavailable readers" in help_text

@@ -216,7 +216,7 @@ def test_successful_youtube_run_with_local_vision_warning_finishes_progress(
     )
     monkeypatch.setattr(acquisition, "check_disk_floor", lambda _path: None)
     monkeypatch.setattr(media_inspect, "probe_duration", lambda _path: (1.0, []))
-    configure_run(monkeypatch, probe=fake_probe)
+    monkeypatch.setattr("distill.source._probe_endpoint", fake_probe)
     # R-36: transcription is the pipeline reading the acquired media, so the
     # lease must still be held while it runs. Observing it here rather than
     # after the run is what distinguishes "held for the read lifetime" from

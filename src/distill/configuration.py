@@ -157,20 +157,12 @@ def _with_chain(config: LocalVisionConfig) -> LocalVisionConfig:
     Derived after validation, not before: the entry has to mirror the endpoint
     the run will actually use, and validation is what settles that.
     """
-    if config.endpoints is not None:
-        return config
+    if config.endpoints is None:
+        return replace(config, endpoints=(config,))
     return replace(
         config,
-        endpoints=(
-            LocalVisionConfig(
-                model=config.model,
-                base_url=config.base_url,
-                credential=config.credential,
-                credential_configured=config.credential_configured,
-                credential_env=config.credential_env,
-                allow_remote_endpoint=config.allow_remote_endpoint,
-                forwards_off_machine=config.forwards_off_machine,
-            ),
+        endpoints=tuple(
+            replace(entry, timeout_sec=config.timeout_sec) for entry in config.endpoints
         ),
     )
 
@@ -220,11 +212,12 @@ def _chain_after_overrides(
                 "endpoint, or edit the chain.",
                 {"endpoints": len(chain)},
             )
-        return replace(config, endpoints=None)
+        if chain:
+            chain = (replace(chain[0], model=str(overrides["model"])),)
     declares_forwarding = "forwards_off_machine" in overrides
-    if not (names_address or declares_forwarding):
+    if not (names_model or names_address or declares_forwarding):
         return config
-    if names_address:
+    if names_address and chain:
         chain = (replace(chain[0], base_url=str(overrides["base_url"]).rstrip("/")), *chain[1:])
     if declares_forwarding:
         declared = _coerce_bool(overrides["forwards_off_machine"], False)

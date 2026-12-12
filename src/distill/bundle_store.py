@@ -1046,6 +1046,7 @@ class BundleStore:
         wait_sec: float = SINGLE_SOURCE_LOCK_WAIT_SEC,
         resume: bool = True,
         reuse_active: bool = True,
+        accept_active: Callable[[BundleSnapshot], bool] | None = None,
     ) -> BundleRun | BundleSnapshot:
         """Take the run lock for `bundle_key` and open a **staging directory**.
 
@@ -1080,7 +1081,7 @@ class BundleStore:
         lock, waited_sec = self._take_lock(bundle_key, wait_sec)
         try:
             snapshot = self.load_active(bundle_key) if reuse_active else None
-            if snapshot is not None:
+            if snapshot is not None and (accept_active is None or accept_active(snapshot)):
                 # A cache hit holds nothing: the question the lock was taken to
                 # answer has been answered, so the next run may have it. The
                 # wait travels with the hand-back rather than being dropped

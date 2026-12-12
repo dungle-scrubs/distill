@@ -14,12 +14,16 @@ You will get an acknowledgement within a few days.
 
 ## Scope
 
-Distill processes local and YouTube video sources through external tools and
+Distill processes local, YouTube and X video sources through external tools and
 writes bundles and artifacts to disk. Vision endpoints include the default
 local Rapid-MLX server and profile-compliant remote servers. Remote access
 requires explicit opt-in and HTTPS. Per-request address checks, disabled
 redirects and proxies, and response and run budgets remain in force. See
 [ADR-0005](docs/adr/0005-any-profile-compliant-vision-endpoint.md).
+
+A local proxy can forward frames and surrounding text to another machine.
+Declare this with `forwards_off_machine` so Distill records the warning and
+keeps those results separate from local ones. See [ADR-0009](docs/adr/0009-a-forwards-off-machine-declaration-marks-the-run-non-local.md).
 
 An `api_key` in `distill.json` is stored as plaintext. Keep configuration files
 out of version control and restrict access to them. Use `api_key_env` to refer

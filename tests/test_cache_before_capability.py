@@ -670,3 +670,122 @@ def write_published_bundle(
         + "\n"
     )
     return bundle
+
+
+@pytest.mark.parametrize("kind", ["local", "youtube", "x"])
+def test_empty_selected_generation_retries_then_caches_reading(
+    kind: str,
+    tmp_path: Path,
+    fake_tool: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import test_x_twitter as x
+
+    from distill.artifacts import Interpretation
+
+    if kind == "x":
+        x.a_producing_path(fake_tool)
+        args = x.x_args(tmp_path, caption_frames=True)
+    else:
+        a_producing_path(fake_tool, youtube=kind == "youtube")
+        args = (
+            youtube_args(tmp_path, caption_frames=True)
+            if kind == "youtube"
+            else local_args(a_local_video(tmp_path), tmp_path, caption_frames=True)
+        )
+    calls = []
+
+    def reader(frames, *args, **kwargs):
+        calls.append(len(frames))
+        if len(calls) == 1:
+            return frames, []
+        reading = Interpretation(visual_summary="recovered")
+        return [f.with_interpretation(reading)[0] for f in frames], []
+
+    configure_run(monkeypatch, interpret_frames=reader)
+
+    def run():
+        return distill_session.call_registered_tool(f"process_{kind}_video", args)
+
+    first = run()
+    assert first["visual_extraction"]["frames_with_readings"] == 0
+    if kind != "local":
+        Path(first["source_resolved_path"]).unlink()
+    second = run()
+    assert not second["cached"], "retry a selected reader that returned no readings"
+    assert second["source_hash"] == first["source_hash"]
+    assert Path(second["source_resolved_path"]).is_file()
+    assert second["visual_extraction"]["frames_with_readings"] > 0
+    assert run()["cached"]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("forwarding", [False, True])
+def test_exhausted_chain_cannot_publish_or_share_a_late_reading(
+    forwarding: bool,
+    tmp_path: Path,
+    fake_tool: Callable[[str, str], Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    a_producing_path(fake_tool, youtube=False)
+    args = local_args(a_local_video(tmp_path), tmp_path, caption_frames=True, ocr=True)
+    args["local_vision_forwards_off_machine"] = forwarding
+    probes = []
+
+    def unavailable(endpoint):
+        probes.append(endpoint.model)
+        return False
+
+    def ocr(frames, *args, **kwargs):
+        return [f.with_extracted_text("Slide text")[0] for f in frames], []
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("do not invoke a reader under a model-free exhausted key")
+
+    monkeypatch.setattr("distill.source._probe_endpoint", unavailable)
+    configure_run(monkeypatch, ocr_frames=ocr, interpret_frames=unexpected)
+    for model, cached in [("reader-a", False), ("reader-b", True)]:
+        result = distill_session.process_local_video({**args, "local_vision_model": model})
+        assert result["cached"] is cached
+        assert result["frames"][0]["ocr_text"] == "Slide text"
+        assert result["visual_extraction"]["frames_with_readings"] == 0
+        assert "--force-reprocess" in result["visual_extraction"]["advice"]
+        assert any(w["stage"] == "local_vision" for w in result["warnings"])
+        manifest = json.loads(Path(result["manifest_path"]).read_text())
+        assert (
+            any(w["code"] == "non_local_only_processing" for w in result["warnings"]) is forwarding
+        )
+        assert manifest["options"]["vision_mode"] == "chain_exhausted"
+        assert manifest["options"]["local_vision_model"] is None
+    assert probes == ["reader-a"]
+
+
+def test_resume_retries_empty_vision_stage_without_repeating_ocr(tmp_path, fake_tool, monkeypatch):
+    from distill.artifacts import Interpretation
+
+    a_producing_path(fake_tool, youtube=False)
+    args = local_args(a_local_video(tmp_path), tmp_path, caption_frames=True, ocr=True)
+    calls = []
+
+    def ocr(frames, *args, **kwargs):
+        calls.append("ocr")
+        return [f.with_extracted_text("Slide text")[0] for f in frames], []
+
+    def reader(frames, *args, **kwargs):
+        calls.append("vision")
+        if calls.count("vision") == 1:
+            return frames, []
+        reading = Interpretation(visual_summary="recovered")
+        return [f.with_interpretation(reading)[0] for f in frames], []
+
+    def stop(*args, **kwargs):
+        raise RuntimeError("interrupted during render")
+
+    configure_run(monkeypatch, ocr_frames=ocr, interpret_frames=reader)
+    with monkeypatch.context() as interrupted:
+        configure_run(interrupted, render=stop)
+        with pytest.raises(RuntimeError, match="interrupted during render"):
+            distill_session.process_local_video(args)
+    result = distill_session.process_local_video(args)
+    assert calls == ["ocr", "vision", "vision"]
+    assert result["visual_extraction"]["frames_with_readings"] > 0

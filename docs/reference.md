@@ -50,6 +50,14 @@ the chain could publish under is already on disk, it is served and no
 endpoint is contacted at all, including when the cached bundle came from a
 less-preferred entry. An offline machine serves what it already has.
 
+If all endpoints are unavailable, Distill can reuse the resulting
+OCR-only bundle on a later run without probing again. Once a reader
+is available, `--force-reprocess` skips the cache and repeats media work.
+If a selected reader produced no readings, an ordinary retry can try it
+again. Set the vision timeout once for the chain. It applies to probes and
+frame requests for every entry, overriding any entry-level timeout.
+With one configured endpoint, a model-only override keeps its address.
+
 Configuring `endpoints` alongside a top-level `model` or `base_url` is
 refused. That picks an endpoint in two ways at once, and no rule for
 choosing a winner would be anything but a guess.
@@ -135,9 +143,9 @@ put in the cache, because a deliverable a cache cleaner may delete is not a
 deliverable. By default it lands in the project you are standing in -
 `<git work tree root>/.distill/<entry>.md` - so a run inside a repository
 leaves its output where the work is. Resolution, highest precedence first:
-`--artifact-dir`, `DISTILL_ARTIFACT_DIR`, a `.distill` directory that
-already exists at or above the working directory, `artifact_dir` in a
-config file, the git work tree root, and finally
+`--artifact-dir`, `DISTILL_ARTIFACT_DIR`, `artifact_dir` in the config file,
+the nearest existing `.distill` directory between the working directory
+and the Git work tree root, `.distill` at that root, and finally
 `$XDG_DATA_HOME/distill/artifacts` outside any repository. The run's JSON
 result records it as `artifact_path`.
 
@@ -397,8 +405,8 @@ broke.
 | `process-local-video PATH` | Process one local video file into a bundle. |
 | `process-youtube-video URL` | Download and process one personal-use YouTube video. |
 | `process-x-video URL` | Download and process the first video of one X (Twitter) post. A post carrying several videos is processed as its first, with a warning recording the rest. X usually serves video only to authenticated sessions, so pass `--cookies` or `--cookies-from-browser`; guest access works when X allows it and fails with the acquisition error when it does not. |
-| `process-video-directory PATH` | Process every video in a directory. Flags: `--recursive`, `--max-items`, `--continue-on-error/--no-continue-on-error`, plus the processing options. |
-| `process-youtube-playlist URL` | Process videos from a YouTube playlist or channel URL. Flags: `--max-items`, `--continue-on-error/--no-continue-on-error`, plus the processing options. |
+| `process-video-directory PATH` | Process up to 50 matching videos by default. Flags: `--recursive`, `--max-items`, `--continue-on-error/--no-continue-on-error`, plus the processing options. |
+| `process-youtube-playlist URL` | Process up to 25 videos from a YouTube playlist or channel by default. Flags: `--max-items`, `--continue-on-error/--no-continue-on-error`, plus the processing options. |
 | `cleanup-cache` | Prune old cache bundles. Flags: `--output-dir`, `--max-age-days`, `--keep-generations`, `--dry-run/--no-dry-run`. |
 | `cache-doctor` | Report what is under an output root: bundles, active generations, orphan generations, locks, a prune preview, and change nothing. Flags: `--output-dir`, `--max-age-days`, `--keep-generations`. |
 | `get-job-status JOB_ID` | Read a Distill job status record. Flags: `--output-dir`. |
@@ -434,13 +442,10 @@ redacted where the stored render is not, and carries redaction warnings the
 generation never recorded: for those bundles it is deliberately not a
 faithful projection of the render sitting beside it.
 
-One thing it cannot show you. A manifest records what the vision model
-read from each keyframe but not Distill's assessment of whether the
-on-screen-text reader confirmed that reading, so the view omits the
-corroboration note that sits above a reading in the stored render. The
-readings themselves are all there; what is missing is the line saying
-whether anything backed them up. When that line is what you are after, read
-the generation's own `video.md`.
+The filtered view keeps the corroboration note for each retained reading.
+For older bundles that lack a recorded assessment, it says corroboration
+is unavailable. When the text includes numbers, Distill requires agreement
+on the values and their context before reporting a match.
 
 The processing commands (`process-local-video`, `process-youtube-video`,
 `process-x-video`,
@@ -469,6 +474,13 @@ than recording a schedule that cannot be expressed; and
 `--local-vision-timeout-sec` has a ceiling of what a socket timeout can
 hold. `--max-keyframes` and `--max-items` are counts, so a negative one
 is refused rather than read as a slice from the end.
+
+Both batch commands return `video_count` for the selected items,
+`max_items` for the limit and `truncated` when more items were available.
+Directory results include `matched_count` before the limit. Playlist
+listing requests one extra entry to detect truncation. Items beyond the
+limit do not count as errors. A batch job ID must leave room for the
+hyphen and the largest selected index within 128 characters.
 
 A batch run (`process-video-directory`, `process-youtube-playlist`) that
 continues past a failed item, which is the default under

@@ -195,3 +195,5 @@ tool, and it is not a security control.
   dependencies into `ProcessingRun`, `YtDlpDownloader`, and `FrameInterpreter`.
   Never hit a real server in the default suite.
 - The live smoke test is gated behind `DISTILL_RUN_RAPID_MLX_SMOKE=1`.
+
+See [processing rules and regression tests](docs/agents/rules.md).

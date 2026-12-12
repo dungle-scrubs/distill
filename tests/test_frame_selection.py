@@ -291,3 +291,16 @@ def test_scene_detection_distinguishes_absence_from_empty_success(
     candidates, warnings = frame_selection.scene_midpoint_candidates(Path("demo.mp4"), 10.0)
     assert candidates == []
     assert [w["code"] for w in warnings] == ([] if expected_code is None else [expected_code])
+
+
+@pytest.mark.parametrize(
+    "script", ["pass", "import pathlib,sys; pathlib.Path(sys.argv[-1]).touch()"]
+)
+def test_zero_exit_seek_needs_a_new_nonempty_image(fake_tool, tmp_path, script) -> None:
+    fake_tool("ffmpeg", script)
+    image = tmp_path / "frame_0001.png"
+    image.write_bytes(b"stale")
+    extracted, warnings = frame_selection.extract_frame(tmp_path / "movie.mp4", 0.8, image)
+    assert not extracted, "reject a successful seek with no new image"
+    assert warnings[-1]["code"] == "frame_extract_failed"
+    assert not image.exists()

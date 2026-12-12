@@ -70,15 +70,16 @@ from . import acquisition, media_inspect, source_identity, x_twitter, youtube
 from .artifacts import Provenance, RedactionState, document_carries_a_reading
 from .bundle_store import (
     SINGLE_SOURCE_LOCK_WAIT_SEC,
+    BundleSnapshot,
     BundleStore,
 )
 from .errors import DistillError, WarningRecord, errno_name, warning
 from .links import RelatedLink, extract_relevant_links
-from .local_vision import LocalVisionConfig
+from .local_vision import LocalVisionConfig, LocalVisionProbe
 from .options import DistillOptions
 from .progress import ProgressReporter
 from .redact_secrets import redact_text
-from .vision_chain import CandidateKey, ResolvedRun, candidate_keys, resolve_chain
+from .vision_chain import CandidateKey, ResolvedRun, candidate_keys, is_servable, resolve_chain
 
 LOGGER = logging.getLogger(__name__)
 
@@ -115,6 +116,7 @@ class SourceInfo:
     for identity: the **source fingerprint** is the identity, and where each
     kind's id comes from is its client's to say (ADR-0008)."""
     remote_lock_key: str | None = None
+    vision_warning: WarningRecord | None = None
     resolved_options: DistillOptions | None = None
     """The options as the **endpoint chain** walk settled them, if it ran.
 
@@ -171,7 +173,7 @@ class SourceResolution:
     progress: ProgressReporter | None = None
 
 
-def servable_duration(output_root: Path, bundle_key: str) -> float | None:
+def servable_duration(output_root: Path, bundle_key: str, options: DistillOptions) -> float | None:
     """The duration of the **bundle** `bundle_key` names, if it is servable.
 
     The question a cache lookup asks before it decides a tool need not run, and
@@ -188,12 +190,12 @@ def servable_duration(output_root: Path, bundle_key: str) -> float | None:
     exactly the tool a cache hit should not need (R-49).
     """
     snapshot = BundleStore.open(output_root).load_active(bundle_key)
-    if snapshot is None:
+    if snapshot is None or not snapshot_is_servable(snapshot, options):
         return None
     return media_inspect.manifest_duration(snapshot.manifest)
 
 
-def _probe_endpoint(endpoint: LocalVisionConfig) -> bool:
+def _probe_endpoint(endpoint: LocalVisionConfig) -> LocalVisionProbe:
     """Whether this **vision endpoint** can serve this run.
 
     A module-level seam rather than an import at the call site, so a test can
@@ -204,7 +206,7 @@ def _probe_endpoint(endpoint: LocalVisionConfig) -> bool:
     """
     from .local_vision import probe_local_vision
 
-    return probe_local_vision(endpoint).available
+    return probe_local_vision(endpoint)
 
 
 def _chain_for(options: DistillOptions) -> tuple[LocalVisionConfig, ...]:
@@ -361,6 +363,14 @@ def servable_interpretation_count(output_root: Path, bundle_key: str) -> int | N
     snapshot = BundleStore.open(output_root).load_active(bundle_key)
     if snapshot is None:
         return None
+    return _interpretation_count(snapshot)
+
+
+def snapshot_is_servable(snapshot: BundleSnapshot, options: DistillOptions) -> bool:
+    return is_servable(options.effective_vision_mode, _interpretation_count(snapshot))
+
+
+def _interpretation_count(snapshot: BundleSnapshot) -> int | None:
     frames = snapshot.manifest.get("frames")
     if not isinstance(frames, list):
         # A manifest another process wrote is input rather than fact, and a
@@ -445,7 +455,7 @@ class LocalSourceProvider:
         resolution = _resolved_for(options, fingerprint, "local", request.output_root)
         options = resolution.options
         bundle_key = source_identity.bundle_key(fingerprint, resolution.opts_hash)
-        duration = self._served_duration(request, bundle_key)
+        duration = self._served_duration(request, bundle_key, options)
         if duration is None:
             if progress:
                 progress.update("duration_probe", status="running")
@@ -483,9 +493,12 @@ class LocalSourceProvider:
             warnings=warnings,
             provenance=provenance,
             resolved_options=options,
+            vision_warning=resolution.unavailable_warning,
         )
 
-    def _served_duration(self, request: SourceRequest, bundle_key: str) -> float | None:
+    def _served_duration(
+        self, request: SourceRequest, bundle_key: str, options: DistillOptions
+    ) -> float | None:
         """The published duration this run may reuse, or `None` to probe.
 
         `None` for a caller that named no **output root**, because there is no
@@ -496,7 +509,7 @@ class LocalSourceProvider:
         """
         if request.output_root is None or request.options.force_reprocess:
             return None
-        return servable_duration(request.output_root, bundle_key)
+        return servable_duration(request.output_root, bundle_key, options)
 
 
 def resolve_local_source(
@@ -809,7 +822,7 @@ class YouTubeSourceProvider:
         resolution = _resolved_for(request.options, fingerprint, "youtube", request.output_root)
         sh = source_identity.bundle_key(fingerprint, resolution.opts_hash)
         snapshot = BundleStore.open(request.output_root).load_active(sh)
-        if snapshot is None:
+        if snapshot is None or not snapshot_is_servable(snapshot, resolution.options):
             return None
         manifest = snapshot.manifest
         duration = media_inspect.manifest_duration(manifest)
@@ -823,6 +836,7 @@ class YouTubeSourceProvider:
             duration_sec=duration,
             source_fingerprint=fingerprint,
             source_hash=sh,
+            resolved_options=resolution.options,
             warnings=[],
             provenance=_manifest_provenance(
                 manifest,
@@ -934,6 +948,7 @@ class YouTubeSourceProvider:
             warnings=warnings,
             provenance=provenance,
             resolved_options=options,
+            vision_warning=resolution.unavailable_warning,
             remote_source_id=video_id,
             remote_lock_key=lock_key,
             related_links=related_links,
@@ -968,7 +983,7 @@ class XSourceProvider:
         resolution = _resolved_for(request.options, fingerprint, "x", request.output_root)
         sh = source_identity.bundle_key(fingerprint, resolution.opts_hash)
         snapshot = BundleStore.open(request.output_root).load_active(sh)
-        if snapshot is None:
+        if snapshot is None or not snapshot_is_servable(snapshot, resolution.options):
             return None
         manifest = snapshot.manifest
         duration = media_inspect.manifest_duration(manifest)
@@ -982,6 +997,7 @@ class XSourceProvider:
             duration_sec=duration,
             source_fingerprint=fingerprint,
             source_hash=sh,
+            resolved_options=resolution.options,
             warnings=[],
             provenance=_manifest_provenance(
                 manifest,
@@ -1084,6 +1100,7 @@ class XSourceProvider:
             warnings=warnings,
             provenance=provenance,
             resolved_options=options,
+            vision_warning=resolution.unavailable_warning,
             remote_source_id=status_id,
             remote_lock_key=lock_key,
             related_links=related_links,

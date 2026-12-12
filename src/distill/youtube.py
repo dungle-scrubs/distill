@@ -400,7 +400,14 @@ def youtube_playlist_urls(
     # the one call in Distill whose subject really is a playlist: the default
     # would have this enumerate a single video.
     proc = _run_ytdlp(
-        [*(extra_args or []), "--flat-playlist", "--print", "webpage_url"],
+        [
+            *(extra_args or []),
+            "--flat-playlist",
+            "--playlist-items",
+            f"1:{max_items}",
+            "--print",
+            "webpage_url",
+        ],
         url,
         names_one_video=False,
     )

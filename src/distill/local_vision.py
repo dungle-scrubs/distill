@@ -1060,6 +1060,25 @@ def try_interpret_image_after_probe(
         return None, exc.warning()
 
 
+def non_local_warning(config: LocalVisionConfig) -> WarningRecord | None:
+    """Disclose the same non-local configuration that enters the cache key, even on exhaustion."""
+    if not config_is_non_local(config):
+        return None
+    if config.forwards_off_machine:
+        message = (
+            "the operator declared that the vision endpoint forwards "
+            "keyframes and surrounding transcript text off the machine; "
+            "the generation may not be local-only processing."
+        )
+    else:
+        message = (
+            "this run was configured to send keyframes and surrounding "
+            "transcript text to a non-loopback vision endpoint; the "
+            "generation may not be local-only processing."
+        )
+    return warning("local_vision", "non_local_only_processing", message)
+
+
 @dataclass
 class FrameInterpreter:
     config: LocalVisionConfig
@@ -1094,31 +1113,8 @@ class FrameInterpreter:
         self._reset_run(frames)
         self._log("interpret.start", {"frames": len(frames), "backend": self.config.backend})
         provenance_warnings: list[WarningRecord] = []
-        if config_is_non_local(self.config):
-            # D-012: both provenance surfaces - this warning and the identity
-            # fold in options.cache_payload - read the SAME predicate on the
-            # same input, before any I/O (including the probe's), so a bundle
-            # keyed non-local always carries the disclosure. The message says
-            # which way the run was made non-local, because the operator
-            # action that would un-make it is different: withdraw a
-            # declaration about a proxy, or stop pointing at a remote host.
-            if self.config.forwards_off_machine:
-                message = (
-                    "the operator declared that the vision endpoint forwards "
-                    "keyframes and surrounding transcript text off the machine; "
-                    "the generation may not be local-only processing."
-                )
-            else:
-                message = (
-                    "this run was configured to send keyframes and surrounding "
-                    "transcript text to a non-loopback vision endpoint; the "
-                    "generation may not be local-only processing."
-                )
-            non_local = warning(
-                "local_vision",
-                "non_local_only_processing",
-                message,
-            )
+        non_local = non_local_warning(self.config)
+        if non_local is not None:
             self._record_warning(non_local)
             provenance_warnings.append(non_local)
         probing_config = self._probing_config()

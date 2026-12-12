@@ -354,3 +354,38 @@ def test_a_redaction_mark_is_not_evidence_that_two_readers_agreed() -> None:
     )
 
     assert assessment.level != CORROBORATED
+
+
+def test_corroboration_requires_matching_values_in_order_and_units() -> None:
+    for left, right in [
+        ("Revenue 5%", "Revenue 9%"),
+        ("Change +12%", "Change -12%"),
+        ("Cold 100 ms Warm 200 ms", "Cold 200 ms Warm 100 ms"),
+        ("Measured latency for cold cache 1.25 ms", "Measured latency for cold cache 1.25 s"),
+        ("Profit 3.1%", "Profit 3.2%"),
+        ("Total $15", "Total €15"),
+        ("Temperature 30 °C", "Temperature 30 °F"),
+        ("Distance per hour 5 km/h", "Distance per hour 5 km/s"),
+        ("Total USD 15", "Total EUR 15"),
+        ("Quarterly sales Q3 5%", "Quarterly sales Q4 5%"),
+    ]:
+        assert not _graded(
+            ocr_text=left, reading=Interpretation(verbatim_text=right)
+        ).is_corroborated, (left, right)
+    for text in ["売上高", "5%", "Change -12.5%", "Revenue 5%"]:
+        assessment = _graded(ocr_text=text, reading=Interpretation(verbatim_text=text))
+        assert assessment.is_corroborated and assessment.text_overlap == 1.0
+
+
+def test_matching_values_survive_label_edits_and_decimal_comma() -> None:
+    for left, right in [
+        ("Revenue: 5%", "Revenue 5%"),
+        ("REVENUE 5%", "Revenue 5%"),
+        ("5%", "Revenue 5%"),
+        ("Latency 1.25 ms", "Latency 1,25 ms"),
+        ("Q3 revenue 5%", "Revenue was 5% in Q3"),
+        ("Delay 5ms", "Delay 5 ms"),
+    ]:
+        assert _graded(
+            ocr_text=left, reading=Interpretation(verbatim_text=right)
+        ).is_corroborated, (left, right)

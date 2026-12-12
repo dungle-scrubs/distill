@@ -40,6 +40,8 @@ from .errors import INTERNAL_CODE, INTERNAL_STAGE, DistillError
 from .guide import guide_payload
 from .options import OPTION_SPECS, PROCESSING_OPTION_NAMES
 from .pipeline import (
+    DEFAULT_DIRECTORY_MAX_ITEMS,
+    DEFAULT_PLAYLIST_MAX_ITEMS,
     DistillSession,
     call_registered_tool,
     filtered_view,
@@ -56,13 +58,16 @@ def _add_common_processing_options(
     specs = {spec.name: spec for spec in OPTION_SPECS}
     for key in PROCESSING_KEYS if keys is None else keys:
         flag = f"--{key.replace('_', '-')}"
-        spec = specs.get(key)
-        if spec and spec.boolean:
-            parser.add_argument(flag, action=argparse.BooleanOptionalAction, default=None)
-        elif spec and spec.caster in {int, float}:
-            parser.add_argument(flag, type=spec.caster)
+        spec = specs[key]
+        help_text = spec.help.format(default=spec.default) if spec.help else None
+        if spec.boolean:
+            parser.add_argument(
+                flag, action=argparse.BooleanOptionalAction, default=None, help=help_text
+            )
+        elif spec.caster in {int, float}:
+            parser.add_argument(flag, type=spec.caster, help=help_text)
         else:
-            parser.add_argument(flag)
+            parser.add_argument(flag, help=help_text)
 
 
 def _args_payload(args: argparse.Namespace, keys: tuple[str, ...]) -> dict[str, Any]:
@@ -315,7 +320,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     directory.add_argument("path")
     directory.add_argument("--recursive", action="store_true")
-    directory.add_argument("--max-items", type=int)
+    directory.add_argument(
+        "--max-items",
+        type=int,
+        help=f"Maximum videos to process (default {DEFAULT_DIRECTORY_MAX_ITEMS}).",
+    )
     directory.add_argument(
         "--continue-on-error", action=argparse.BooleanOptionalAction, default=None
     )
@@ -325,7 +334,11 @@ def build_parser() -> argparse.ArgumentParser:
         "process-youtube-playlist", help="Process a YouTube playlist or channel"
     )
     playlist.add_argument("url")
-    playlist.add_argument("--max-items", type=int)
+    playlist.add_argument(
+        "--max-items",
+        type=int,
+        help=f"Maximum videos to process (default {DEFAULT_PLAYLIST_MAX_ITEMS}).",
+    )
     playlist.add_argument(
         "--continue-on-error", action=argparse.BooleanOptionalAction, default=None
     )

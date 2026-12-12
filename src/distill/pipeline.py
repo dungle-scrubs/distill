@@ -33,7 +33,13 @@ from .cache_doctor import inspect_cache
 from .configuration import local_vision_config_from_args, resolve_options, resolve_run_config
 from .errors import DistillError
 from .filtered_view import filtered_view_markdown
-from .job_store import JobOutcome, JobProgress, JobStore, format_timestamp
+from .job_store import (
+    JobOutcome,
+    JobProgress,
+    JobStore,
+    format_timestamp,
+    validate_job_id,
+)
 from .local_vision import MAX_SOCKET_TIMEOUT_SEC, probe_local_vision
 from .options import (
     GENERAL_OPTION_NAMES,
@@ -377,9 +383,18 @@ def job_progress_emitter(
 
 def progress_emitter(job_id: str) -> Any:
     def emit(event: Any) -> None:
+        # print(file=None) would mix progress records into the JSON result on stdout.
+        stream = sys.stderr
+        if stream is None:
+            return
         payload = event.to_dict()
         payload["job_id"] = job_id
-        print(json.dumps(payload, sort_keys=True), file=sys.stderr, flush=True)
+        line = json.dumps(payload, sort_keys=True)
+        try:
+            print(line, file=stream, flush=True)
+        except (OSError, ValueError):
+            # A closed stream must not prevent the job store from recording progress.
+            return
 
     return emit
 
@@ -463,6 +478,9 @@ def process_resolved_source(
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".webm", ".mkv", ".avi"}
+
+DEFAULT_DIRECTORY_MAX_ITEMS = 50
+DEFAULT_PLAYLIST_MAX_ITEMS = 25
 
 
 def armed_child_observer(
@@ -572,6 +590,9 @@ class BatchRunner:
         """
         results: list[dict[str, Any]] = []
         errors: list[dict[str, Any]] = []
+        if self.items:
+            # The last selected child has the longest suffix. Check it before starting the first.
+            validate_job_id(f"{self.job_id}-{len(self.items)}")
         for index, item in enumerate(self.items, start=1):
             try:
                 result = process_item(item, index)
@@ -590,9 +611,12 @@ class BatchRunner:
 
 
 def process_video_directory(args: dict[str, Any]) -> dict[str, Any]:
+    directory_text = args.get("path")
+    if not isinstance(directory_text, str) or not directory_text.strip():
+        raise DistillError("E_BAD_SOURCE", "source", "directory path is required")
     options = resolve_run_config(args).options
     root = validate_output_root(options.output_dir)
-    max_items = validated_count("max_items", args.get("max_items", 50))
+    max_items = validated_count("max_items", args.get("max_items", DEFAULT_DIRECTORY_MAX_ITEMS))
     recursive = bool(args.get("recursive", False))
     continue_on_error = bool_arg(args.get("continue_on_error"), True)
     parent_store = JobStore.open(root)
@@ -617,17 +641,18 @@ def process_video_directory(args: dict[str, Any]) -> dict[str, Any]:
         # Inside the record: the scan is work and can fail, and naming it
         # first means a batch poller sees a stage before any child exists.
         parent_progress.update("directory_scan", status="running", percent=0.0)
-        directory = Path(str(args.get("path", ""))).expanduser()
+        directory = Path(directory_text).expanduser()
         if source_path_kind(directory) != "directory":
             raise DistillError(
                 "E_BAD_SOURCE", "source", "directory does not exist", {"path": str(directory)}
             )
         pattern = "**/*" if recursive else "*"
-        files = [
+        matched = [
             path
             for path in sorted(directory.glob(pattern))
             if path.is_file() and path.suffix.lower() in VIDEO_EXTENSIONS
-        ][:max_items]
+        ]
+        files = matched[:max_items]
         item_count[0] = len(files)
         parent_progress.complete("directory_scan", detail={"files": len(files)})
         runner = BatchRunner(
@@ -642,6 +667,9 @@ def process_video_directory(args: dict[str, Any]) -> dict[str, Any]:
             "job_id": options.job_id,
             "directory": str(directory.resolve()),
             "video_count": len(files),
+            "matched_count": len(matched),
+            "max_items": max_items,
+            "truncated": len(matched) > len(files),
             "processed_count": len(results),
             "error_count": len(errors),
             "results": results,
@@ -668,7 +696,7 @@ def process_youtube_playlist(args: dict[str, Any]) -> dict[str, Any]:
     options = resolve_run_config({**args, "cache_mode": "fingerprint"}).options
     root = validate_output_root(options.output_dir)
     playlist_root = root / "playlists" / playlist_folder_name(url)
-    max_items = validated_count("max_items", args.get("max_items", 25))
+    max_items = validated_count("max_items", args.get("max_items", DEFAULT_PLAYLIST_MAX_ITEMS))
     continue_on_error = bool_arg(args.get("continue_on_error"), True)
     parent_store = JobStore.open(root)
     parent_progress = ProgressReporter(emitter=job_progress_emitter(parent_store, options.job_id))
@@ -699,11 +727,13 @@ def process_youtube_playlist(args: dict[str, Any]) -> dict[str, Any]:
         # first thing that can fail without a single item ever being tried.
         parent_progress.update("playlist_listing", status="running", percent=0.0)
         ensure_safe_directory(playlist_root, root)
-        urls = youtube_playlist_urls(
+        # One extra entry distinguishes an exact fit from a truncated playlist.
+        listed = youtube_playlist_urls(
             url,
-            max_items,
+            max_items + 1,
             ytdlp_auth_args(options.cookies, options.cookies_from_browser),
         )
+        urls = listed[:max_items]
         item_count[0] = len(urls)
         parent_progress.complete("playlist_listing", detail={"videos": len(urls)})
         runner = BatchRunner(
@@ -719,6 +749,8 @@ def process_youtube_playlist(args: dict[str, Any]) -> dict[str, Any]:
             "playlist_url": url,
             "playlist_output_dir": str(playlist_root),
             "video_count": len(urls),
+            "max_items": max_items,
+            "truncated": len(listed) > len(urls),
             "processed_count": len(results),
             "error_count": len(errors),
             "results": results,
@@ -1045,8 +1077,11 @@ def local_vision_diagnostics(args: dict[str, Any] | None = None) -> dict[str, An
         in {"local_vision_auth_rejected", "local_vision_backend_unsupported", REQUEST_REFUSED_CODE}
         for entry in entries
     )
+    public_config = config.public_dict()
+    if len(chain) == 1:
+        public_config.update(model=chain[0].model, base_url=chain[0].base_url)
     report: dict[str, Any] = {
-        "config": config.public_dict(),
+        "config": public_config,
         "endpoints": entries,
         "probe": {
             "available": answered,

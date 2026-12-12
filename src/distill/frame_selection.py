@@ -220,6 +220,8 @@ def extract_frame(
     capture, R-33), and a caller that read only a warning would throw the frame
     away or, worse, keep the warning to itself.
     """
+    # A resumed staging directory can still contain the previous seek's image.
+    output_path.unlink(missing_ok=True)
     try:
         result = run(
             [
@@ -254,7 +256,8 @@ def extract_frame(
             )
         ]
     warnings = list(result.warnings)
-    if result.returncode != 0:
+    if result.returncode != 0 or not output_path.is_file() or output_path.stat().st_size == 0:
+        output_path.unlink(missing_ok=True)
         warnings.append(
             warning(
                 "frames",

@@ -473,7 +473,7 @@ def test_youtube_resolution_reuses_one_request_for_cache_and_acquisition(
 def test_provenance_survives_when_a_cache_hit_is_removed_before_begin(
     tmp_path: Path,
 ) -> None:
-    options = DistillOptions()
+    options = DistillOptions(caption_frames=False)
     video_id = "abcdefghijk"
     fingerprint = hashlib.sha256(video_id.encode()).hexdigest()
     bundle_key = source_identity.bundle_key(fingerprint, options.opts_hash("youtube"))

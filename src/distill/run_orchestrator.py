@@ -30,7 +30,13 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .artifact import artifact_entry_name, emit_artifact, resolve_artifact_dir
-from .artifacts import FrameArtifact, Provenance, RedactionState, Transcript
+from .artifacts import (
+    FrameArtifact,
+    Provenance,
+    RedactionState,
+    Transcript,
+    document_carries_a_reading,
+)
 from .bundle_store import (
     SINGLE_SOURCE_LOCK_WAIT_SEC,
     BundleRun,
@@ -38,12 +44,12 @@ from .bundle_store import (
     BundleStore,
     confined_path,
 )
-from .errors import DistillError, WarningRecord, aggregate_warnings
+from .errors import DistillError, WarningRecord, aggregate_warnings, warning
 from .frame_selection import select_keyframes
 from .links import RelatedLink
-from .local_vision import FrameInterpreter
+from .local_vision import FrameInterpreter, non_local_warning
 from .ocr import ocr_frames
-from .options import DistillOptions
+from .options import VISION_MODE_CHAIN_EXHAUSTED, VISION_MODE_SELECTED, DistillOptions
 from .progress import (
     TERMINAL_PROGRESS_STATUSES,
     OverallProgressAggregator,
@@ -53,7 +59,13 @@ from .progress import (
 )
 from .render import VisionEvidence, render_markdown
 from .response import manifest_document, response_frames, run_response
-from .source import ChainRevalidation, SourceInfo, candidate_in_hand, revalidate_chain
+from .source import (
+    ChainRevalidation,
+    SourceInfo,
+    candidate_in_hand,
+    revalidate_chain,
+    snapshot_is_servable,
+)
 from .vision_chain import REVALIDATE_AFTER_WAIT_SEC
 
 type FrameStageResult = tuple[list[FrameArtifact], list[WarningRecord]]
@@ -281,16 +293,20 @@ class StageRunner:
         skipped_mechanisms: tuple[str, ...],
         producer: Callable[[], dict[str, Any]],
         revive: Callable[[dict[str, Any]], _Recovered[StageValue] | None],
+        *,
+        reusable: Callable[[StageValue], bool] | None = None,
     ) -> StageValue:
         recorded = self._run.read_stage(name)
         if recorded is not None:
             recovered = _revived(recorded, revive)
-            if recovered is not None:
+            if recovered is not None and (reusable is None or reusable(recovered.value)):
                 for mechanism in skipped_mechanisms:
                     self._progress.skip_cached(mechanism, detail={"source": "partial_resume"})
                 self._warnings.extend(_stage_warnings(recorded))
                 return recovered.value
-            self._run.discard_stage(name, "payload_shape_unusable")
+            self._run.discard_stage(
+                name, "payload_shape_unusable" if recovered is None else "stage_result_unusable"
+            )
         payload = producer()
         self._heartbeat.check()
         produced = _revived(payload, revive)
@@ -304,6 +320,19 @@ class StageRunner:
         self._run.write_stage(name, payload, redaction=self._redaction)
         self._warnings.extend(_stage_warnings(payload))
         return produced.value
+
+
+def _begin_bundle(
+    store: BundleStore, bundle_key: str, wait_sec: float, options: DistillOptions
+) -> BundleRun | BundleSnapshot:
+    # The active generation can change between selection and the lock, including on a re-key.
+    return store.begin(
+        bundle_key,
+        wait_sec=wait_sec,
+        resume=options.resume_partial,
+        reuse_active=not options.force_reprocess,
+        accept_active=lambda snapshot: snapshot_is_servable(snapshot, options),
+    )
 
 
 class KeySettlement:
@@ -349,7 +378,8 @@ class KeySettlement:
             remaining = max(0.0, self.lock_wait_sec - run.waited_sec)
             self._leave_key_for(run, diverged)
             held = None
-            begun = self._begin(store, diverged.bundle_key, remaining)
+            begun = _begin_bundle(store, diverged.bundle_key, remaining, self.options)
+            self._waited[0] += begun.waited_sec
             if isinstance(begun, BundleSnapshot):
                 return begun
             held = begun
@@ -363,18 +393,6 @@ class KeySettlement:
             if held is not None:
                 held.abandon(_abandon_reason(exc), during=exc)
             raise
-
-    def _begin(
-        self, store: BundleStore, bundle_key: str, wait_sec: float
-    ) -> BundleRun | BundleSnapshot:
-        began = store.begin(
-            bundle_key,
-            wait_sec=wait_sec,
-            resume=self.options.resume_partial,
-            reuse_active=not self.options.force_reprocess,
-        )
-        self._waited[0] += began.waited_sec
-        return began
 
     def _divergence(self, run: BundleRun) -> ChainRevalidation | None:
         revalidated = self.revalidate(
@@ -393,6 +411,7 @@ class KeySettlement:
             self.source,
             source_hash=revalidated.bundle_key,
             resolved_options=revalidated.resolution.options,
+            vision_warning=revalidated.resolution.unavailable_warning,
         )
 
     def _log_divergence(
@@ -440,7 +459,8 @@ class ProcessingRun:
 
     def execute(self) -> dict[str, Any]:
         store = BundleStore.open(self.output_root)
-        began = self._begin(store, self.source.source_hash, self.lock_wait_sec)
+        began = _begin_bundle(store, self.source.source_hash, self.lock_wait_sec, self.options)
+        self.waited_sec += began.waited_sec
         if isinstance(began, BundleRun):
             began = self._settled_after_wait(store, began)
         if isinstance(began, BundleSnapshot):
@@ -457,18 +477,6 @@ class ProcessingRun:
             heartbeat.stop()
         response["artifact_path"] = self._emit_artifact(snapshot)
         return response
-
-    def _begin(
-        self, store: BundleStore, bundle_key: str, wait_sec: float
-    ) -> BundleRun | BundleSnapshot:
-        began = store.begin(
-            bundle_key,
-            wait_sec=wait_sec,
-            resume=self.options.resume_partial,
-            reuse_active=not self.options.force_reprocess,
-        )
-        self.waited_sec += began.waited_sec
-        return began
 
     def _settled_after_wait(self, store: BundleStore, run: BundleRun) -> BundleRun | BundleSnapshot:
         waited_ref = [self.waited_sec]
@@ -527,9 +535,11 @@ class ProcessingRun:
         skipped_mechanisms: tuple[str, ...],
         producer: Callable[[], dict[str, Any]],
         revive: Callable[[dict[str, Any]], _Recovered[StageValue] | None],
+        *,
+        reusable: Callable[[StageValue], bool] | None = None,
     ) -> StageValue:
         runner = StageRunner(run, heartbeat, self.progress, warnings, self._redaction_policy)
-        return runner.run_stage(name, skipped_mechanisms, producer, revive)
+        return runner.run_stage(name, skipped_mechanisms, producer, revive, reusable=reusable)
 
     def _recovered_frames(self, payload: dict[str, Any]) -> _Recovered[list[FrameArtifact]] | None:
         items = payload.get("frames")
@@ -700,7 +710,8 @@ class ProcessingRun:
             self._recovered_frames,
         )
 
-        if self.options.caption_frames:
+        mode = self.options.effective_vision_mode
+        if mode == VISION_MODE_SELECTED:
             frames = self._run_stage(
                 run,
                 heartbeat,
@@ -709,9 +720,24 @@ class ProcessingRun:
                 ("local_vision",),
                 lambda: self._produce_local_vision(frames, transcript),
                 self._recovered_frames,
+                reusable=lambda saved: any(
+                    document_carries_a_reading(f.interpretation) for f in saved
+                ),
             )
         else:
-            self.progress.skip_cached("local_vision", detail={"reason": "disabled"})
+            if mode == VISION_MODE_CHAIN_EXHAUSTED:
+                disclosure = non_local_warning(self.options.local_vision_config())
+                if disclosure is not None:
+                    warnings.append(disclosure)
+                warnings.append(
+                    self.source.vision_warning
+                    or warning(
+                        "local_vision",
+                        "local_vision_chain_exhausted",
+                        "No configured vision reader was available. Continuing without captions.",
+                    )
+                )
+            self.progress.skip_cached("local_vision", detail={"reason": mode})
 
         warnings = aggregate_warnings(warnings)
         self.progress.update("rendering", status="running")

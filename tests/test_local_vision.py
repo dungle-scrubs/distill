@@ -312,6 +312,12 @@ def test_an_empty_endpoints_array_is_refused(tmp_path: Path) -> None:
 
     assert refusal.value.code == "E_BAD_OPTIONS"
 
+    with pytest.raises(DistillError) as overridden:
+        local_vision_config_from_args(
+            {"local_vision_base_url": "http://127.0.0.1:9999/v1"}, base_dir=tmp_path
+        )
+    assert overridden.value.code == "E_BAD_OPTIONS"
+
 
 def _chain_of(count: int) -> str:
     """A config naming `count` distinct loopback entries."""
@@ -4288,3 +4294,40 @@ def test_a_refused_endpoint_does_not_read_as_a_server_that_is_down(
     # The server answered. Nothing in the report may suggest starting one.
     assert "setup_command" not in report
     assert "rapid_mlx_note" not in report
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_probe_uses_final_timeout_and_single_model_override_keeps_address(
+    count, monkeypatch, tmp_path
+):
+    from distill import pipeline, source
+    from distill.configuration import resolve_run_config
+
+    args: dict[str, Any] = {"local_vision_timeout_sec": 2}
+    monkeypatch.setenv("DISTILL_CONFIG_DIR", str(tmp_path))
+    if count:
+        entries = [
+            {"model": f"reader-{i}", "base_url": f"http://127.0.0.1:{9999 - i}/v1"}
+            for i in range(count)
+        ]
+        (tmp_path / "distill.json").write_text(json.dumps({"local_vision": {"endpoints": entries}}))
+    if count == 1:
+        args["local_vision_model"] = "override"
+    seen = []
+
+    def probe(config):
+        seen.append((config.model, config.base_url, config.timeout_sec))
+        return _available_probe(config)
+
+    monkeypatch.setattr(pipeline, "probe_local_vision", probe)
+    report = pipeline.local_vision_diagnostics(args)
+    assert all(e[2] == report["config"]["timeout_sec"] == 2 for e in seen)
+    assert len(seen) == max(1, count)
+    if count == 1:
+        assert seen == [("override", "http://127.0.0.1:9999/v1", 2)]
+        assert report["config"]["base_url"] == report["endpoints"][0]["base_url"]
+        assert report["config"]["model"] == "override"
+    monkeypatch.setattr(source, "_probe_endpoint", lambda c: probe(c).available)
+    options = resolve_run_config(args).options
+    source._resolved_for(options, "fingerprint", "local", None)
+    assert seen[-1] == seen[0] and len(seen) == max(1, count) + 1

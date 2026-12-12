@@ -236,6 +236,12 @@ def transcribe_audio(
                     "faster-whisper is not installed",
                 )
             ]
+        except (OSError, RuntimeError, ValueError) as exc:
+            return None, [
+                warning(
+                    "transcript", "whisper_load_failed", f"Whisper could not load the model: {exc}"
+                )
+            ]
 
     try:
         segments_iter, info = adapter.transcribe(

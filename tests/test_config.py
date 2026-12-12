@@ -904,3 +904,28 @@ def test_the_module_comment_states_what_it_owns() -> None:
     ):
         assert name in comment, f"the module comment does not mention {name}"
     assert "does not own" in comment
+
+
+def test_artifact_dir_type_and_project_precedence(monkeypatch, tmp_path):
+    from distill.artifact import resolve_artifact_dir
+    from distill.configuration import resolve_run_config
+    from distill.errors import DistillError
+
+    monkeypatch.delenv("DISTILL_ARTIFACT_DIR", raising=False)
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".distill").mkdir()
+    config = tmp_path / "distill.json"
+    config.write_text('{"artifact_dir":123}')
+    with pytest.raises(DistillError) as exc:
+        resolve_run_config({}, base_dir=tmp_path)
+    assert exc.value.code == "E_BAD_OPTIONS" and "artifact_dir" in exc.value.message
+    config.write_text(json.dumps({"artifact_dir": str(tmp_path / "configured")}))
+    for args, expected in [
+        ({}, "configured"),
+        ({"artifact_dir": str(tmp_path / "explicit")}, "explicit"),
+    ]:
+        options = resolve_run_config(args, base_dir=tmp_path).options
+        assert (
+            resolve_artifact_dir(explicit=options.artifact_dir, env={}, cwd=tmp_path)
+            == tmp_path / expected
+        )

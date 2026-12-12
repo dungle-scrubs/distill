@@ -11,6 +11,7 @@ reader - that is `render.py`'s.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -77,23 +78,47 @@ WEAK_OVERLAP = 0.2
 MIN_SELF_REPORT_TOKENS = 4
 SELF_REPORT_CONFIDENCE = frozenset({"high", "medium"})
 
-_TOKEN = re.compile(r"[a-z0-9]{2,}")
+_TOKEN = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)*|[.,]\d+)%?|[^\W\d_]+")
+_CURRENCY = r"[$€£¥₹฿₩]|\b(?:USD|EUR|GBP|JPY|THB)\b"
+_UNIT = r"[kmμun]?s|min|hr?|[kcmμ]?m|[km]?g|m?L|[KMGT]?i?[Bb]|[kMG]?Hz|mph|kph|[kmM]?W"
+_QUANTITY = re.compile(
+    rf"""
+    (?P<label>\b[A-Za-z]+\d+\b)
+    |
+    (?P<value>
+        (?:[+-]\s*)? (?:(?:{_CURRENCY})\s*)? (?:[+-]\s*)?
+        (?:\d+(?:[.,]\d+)*|[.,]\d+)
+        (?: \s*(?:[%‰]|°[CF]?|{_CURRENCY})
+          | (?:[^\W\d_]+|\s+(?:{_UNIT})\b) (?:/[^\W\d_]+)?
+        )?
+    )
+    """,
+    re.VERBOSE,
+)
+_DECIMAL_COMMA = re.compile(r"(?<![\d.,])(\d+),(\d{1,2})(?![\d.,])")
+
+
+def _normalized(text: str) -> str:
+    # Shared redaction marks are Distill’s own text, so they cannot establish agreement.
+    value = unicodedata.normalize("NFKC", MARK_RE.sub(" ", text)).replace("−", "-")
+    # Leave ambiguous thousands separators such as 1,234 alone.
+    return _DECIMAL_COMMA.sub(r"\1.\2", value)
+
+
+def _numeric_context(text: str) -> tuple[list[str], list[str]]:
+    # A label such as Q3 can move around its value. Keep the order within
+    # each sequence so swapped amounts and repeated values remain distinct.
+    labels, values = [], []
+    for match in _QUANTITY.finditer(text):
+        if label := match["label"]:
+            labels.append(label.casefold())
+        else:
+            values.append("".join(match["value"].split()))
+    return labels, values
 
 
 def _tokens(text: str) -> set[str]:
-    """The words a reader recovered - and only those.
-
-    A **redaction mark** is dropped first. Both sides reach this function after
-    redaction (deliberately: a frame must not be marked uncorroborated because
-    the model honestly echoed a mark), so a mark is text Distill wrote appearing
-    on both sides at once. `[REDACTED:api-key]` lowercases into `redacted`,
-    `api` and `key` - three tokens that agree with themselves and inflate the
-    overlap of any secret-bearing frame.
-
-    Corroboration is a claim about two readers. Distill's own words are not
-    evidence for it, whatever they are counted against.
-    """
-    return set(_TOKEN.findall(MARK_RE.sub(" ", text).lower()))
+    return set(_TOKEN.findall(text.casefold()))
 
 
 @dataclass(frozen=True)
@@ -134,9 +159,15 @@ class GroundingAssessment:
         an unrecognized level reads as uncorroborated, which is the answer that
         does not claim agreement nobody established.
         """
-        if document is None:
+        if not isinstance(document, Mapping):
             return None
         overlap = document.get("text_overlap")
+        if overlap is not None and (
+            isinstance(overlap, bool)
+            or not isinstance(overlap, (int, float))
+            or not 0 <= overlap <= 1
+        ):
+            return None
         return cls(
             level=str(document.get("level", "")),
             text_overlap=None if overlap is None else float(overlap),
@@ -173,11 +204,17 @@ def assess_grounding(
     described without being able to read it, and grading those the same was how
     a description of an unreadable slide came back corroborated.
     """
-    ocr_tokens = _tokens(ocr_text)
-    vision_tokens = _tokens(verbatim_text)
+    ocr = _normalized(ocr_text)
+    vision = _normalized(verbatim_text)
+    ocr_tokens = _tokens(ocr)
+    vision_tokens = _tokens(vision)
 
     if vision_tokens and ocr_tokens:
         overlap = len(vision_tokens & ocr_tokens) / len(vision_tokens)
+        if _numeric_context(ocr) != _numeric_context(vision):
+            return GroundingAssessment(
+                WEAK, overlap, "the readers differ on text containing numbers"
+            )
         if overlap >= STRONG_OVERLAP:
             return GroundingAssessment(
                 CORROBORATED, overlap, "OCR corroborates the transcribed text"

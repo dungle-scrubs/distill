@@ -549,7 +549,7 @@ def test_a_cache_hit_reads_its_related_links_back_as_carriers(tmp_path: Path) ->
     """
     root = tmp_path / "output"
     root.mkdir()
-    options = DistillOptions()
+    options = DistillOptions(caption_frames=False)
     video_id = "abcdefghijk"
     key = source_identity.bundle_key(
         hashlib.sha256(video_id.encode()).hexdigest(), options.opts_hash("youtube")

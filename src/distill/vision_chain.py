@@ -16,7 +16,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
-from .local_vision import LocalVisionConfig
+from .errors import WarningRecord
+from .local_vision import LocalVisionConfig, LocalVisionProbe
 from .options import (
     VISION_MODE_CHAIN_EXHAUSTED,
     VISION_MODE_DISABLED,
@@ -269,10 +270,11 @@ class ResolvedRun:
     three artifacts a run writes is wrong.
     """
     evidence: tuple[EntryOutcome, ...] = ()
+    unavailable_warning: WarningRecord | None = None
 
 
-def _is_servable(key: CandidateKey, interpretations: int | None) -> bool:
-    """Whether the generation found under `key` is the bundle that key describes.
+def is_servable(vision_mode: str, interpretations: int | None) -> bool:
+    """Whether the generation found matches its vision mode.
 
     `None` means no generation at all. An integer is how many
     **interpretations** it holds, and that number only means something under a
@@ -287,9 +289,9 @@ def _is_servable(key: CandidateKey, interpretations: int | None) -> bool:
     """
     if interpretations is None:
         return False
-    if key.vision_mode == VISION_MODE_SELECTED:
+    if vision_mode == VISION_MODE_SELECTED:
         return interpretations > 0
-    return True
+    return interpretations == 0
 
 
 def resolve_chain(
@@ -298,7 +300,7 @@ def resolve_chain(
     source_type: str,
     *,
     cached: Callable[[str], int | None],
-    probe: Callable[[LocalVisionConfig], bool],
+    probe: Callable[[LocalVisionConfig], bool | LocalVisionProbe],
     skip: Callable[[LocalVisionConfig], bool] = lambda _endpoint: False,
     now: Callable[[], float] | None = None,
     ceiling_sec: float = PROBE_CEILING_SEC,
@@ -345,7 +347,7 @@ def resolve_chain(
         # consulted and ignored: a run told to reprocess must reach the
         # endpoints, and a scan whose result is discarded is one that can still
         # pick the wrong answer if the skip is ever made conditional.
-        if _is_servable(key, cached(key.opts_hash)):
+        if is_servable(key.vision_mode, cached(key.opts_hash)):
             if not claim(key.opts_hash):
                 # Pruned between the scan and the claim. The generation is
                 # gone, but the endpoints may still be there and the run's job
@@ -378,6 +380,7 @@ def resolve_chain(
     # Phase 2: nothing on disk, so the endpoints are asked - in preference
     # order, and only now.
     evidence: list[EntryOutcome] = list(vanished)
+    unavailable_warning = None
     # <!-- P3-D-020 --> One deadline for the whole walk, armed at the first
     # question rather than per entry. `None` means no clock was supplied and
     # the ceiling is not enforced, which is what the tests that are about
@@ -408,7 +411,13 @@ def resolve_chain(
         # is for. The reason is kept, because "entry 0 was unavailable" without
         # saying why is not something an operator can act on.
         try:
-            answered = probe(entry)
+            result = probe(entry)
+            if isinstance(result, LocalVisionProbe):
+                answered = result.available
+                if not answered and len(chain) == 1:
+                    unavailable_warning = result.warning()
+            else:
+                answered = result
             detail = ""
         except Exception as exc:
             answered, detail = False, f"{type(exc).__name__}: {exc}"
@@ -437,6 +446,7 @@ def resolve_chain(
         endpoint=None,
         served_from_cache=False,
         options=replace(options, vision_mode=exhausted.vision_mode),
+        unavailable_warning=unavailable_warning,
         evidence=tuple(evidence),
     )
 
