@@ -15,4 +15,4 @@ this constant can be and must be.
 
 from __future__ import annotations
 
-DISTILL_VERSION = "0.4.1"
+DISTILL_VERSION = "0.4.2"

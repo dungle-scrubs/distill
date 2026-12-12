@@ -25,7 +25,7 @@ the cryptographic sense, and nothing verifies who produced it.
 
 from __future__ import annotations
 
-PIPELINE_VERSION = 89
+PIPELINE_VERSION = 90
 
 # Output-affecting source files covered by PIPELINE_SIGNATURE, named by their
 # path relative to `src/distill/` in posix form so that modules in subpackages
@@ -160,4 +160,4 @@ EXEMPT_MODULES: dict[str, str] = {
 }
 
 # Hash of output-affecting source files covered by the pipeline signature test.
-PIPELINE_SIGNATURE = "e66bb8dd60a871c127941fd72e65a1b04f2cb7ea05000fd98431d725c20cbad8"
+PIPELINE_SIGNATURE = "f6c24679b61a71409a0d7c7be6848c8ecc5a7d1e2eb020f34eae857afd550d5d"
