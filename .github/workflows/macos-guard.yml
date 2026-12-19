@@ -13,7 +13,7 @@ jobs:
   no-macos-runners:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Fail on GitHub-hosted macOS runners
         run: |
           if grep -rInE '(runs-on|runner):.*macos-(latest|[0-9]+)' .github/workflows; then
